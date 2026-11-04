@@ -55,17 +55,6 @@ local function unquote(text)
     return trim(text)
 end
 
-local function join(fields)
-    local field2, field3 = fields[2], fields[3]
-    if not field2 then
-        return ''
-    end
-    if field3 then
-        return field2 .. ' ' .. field3
-    end
-    return field2
-end
-
 local function indexed(list, index)
     index = tonumber(index) or 1
     index = math.floor(index)
@@ -154,34 +143,45 @@ local function sensors_refresh()
     end
 
     local fan1_count = 0
+    local remaining = 8
     for line in sensors_output:gmatch('[^\r\n]+') do
-        local fields = {}
-        for field in line:gmatch('%S+') do
-            fields[#fields + 1] = field
-        end
-        local label = fields[1] or ''
-
-        if label:match('^Tctl:?$') then
-            sensors.tctl = fields[2] or ''
-            sensors.cpu_temperature = fields[2] and tonumber(fields[2]:match('[+-]?%d+%.?%d*')) or nil
-        elseif label:match('^junction:?') then
-            sensors.junction = fields[2] or ''
-            sensors.gpu_temperature = fields[2] and tonumber(fields[2]:match('[+-]?%d+%.?%d*')) or nil
-        elseif label:match('^fan2:?') then
-            sensors.fan2 = join(fields)
-        elseif label:match('^fan1:?') then
-            fan1_count = fan1_count + 1
-            if fan1_count == 2 then
-                sensors.fan1 = join(fields)
+        local label, value, unit = line:match('^([^:%s]+):?%s+(%S+)%s*(%S*)')
+        if label and value then
+            local value_with_unit = (unit ~= '' and (value .. ' ' .. unit)) or value
+            if label == 'Tctl' then
+                sensors.tctl = value
+                sensors.cpu_temperature = tonumber(value:match('[+-]?%d+%.?%d*'))
+                remaining = remaining - 1
+            elseif label == 'junction' then
+                sensors.junction = value
+                sensors.gpu_temperature = tonumber(value:match('[+-]?%d+%.?%d*'))
+                remaining = remaining - 1
+            elseif label == 'fan2' then
+                sensors.fan2 = value_with_unit
+                remaining = remaining - 1
+            elseif label == 'fan1' then
+                fan1_count = fan1_count + 1
+                if fan1_count == 2 then
+                    sensors.fan1 = value_with_unit
+                    remaining = remaining - 1
+                end
+            elseif label == 'PPT' then
+                sensors.ppt = value_with_unit
+                remaining = remaining - 1
+            elseif label == 'in0' and sensors.in0 == '' then
+                sensors.in0 = value_with_unit
+                remaining = remaining - 1
+            elseif label == 'vddgfx' then
+                sensors.vddgfx = value_with_unit
+                remaining = remaining - 1
+            elseif label == 'Composite' then
+                sensors.composite = value
+                remaining = remaining - 1
             end
-        elseif label:match('^PPT:?') then
-            sensors.ppt = join(fields)
-        elseif label:match('^in0:?') and sensors.in0 == '' then
-            sensors.in0 = join(fields)
-        elseif label:match('^vddgfx:?') then
-            sensors.vddgfx = join(fields)
-        elseif label:match('^Composite:?') then
-            sensors.composite = fields[2] or ''
+
+            if remaining <= 0 then
+                break
+            end
         end
     end
 end
