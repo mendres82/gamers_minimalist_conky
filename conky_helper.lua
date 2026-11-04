@@ -8,8 +8,6 @@
 
 local SENSORS_BIN = '/usr/bin/sensors'
 local AMDGPU_TOP_PATH = '/tmp/amdgpu_top.tmp'
-local AMDGPU_GPU_TOP_PATH = '/tmp/amdgpu_gpu_top.tmp'
-local AMDGPU_VRAM_TOP_PATH = '/tmp/amdgpu_vram_top.tmp'
 local VERSION_ID_PATH = '/tmp/version_id.tmp'
 local RESOLV_PATH = '/etc/resolv.conf'
 local REFRESH_IN_SECONDS = 60
@@ -206,6 +204,61 @@ local amdgpu = {
     vram_bar = 0,
 }
 
+local gpu_top = {
+    process_names = {},
+    gpu_percents = {},
+}
+
+local vram_top = {
+    process_names = {},
+    vram_usages = {},
+}
+
+local TOP_PROCESS_COUNT = 3
+local TOP_PROCESS_NAME_WIDTH = 15
+
+-- fdinfo can briefly read 0% while the chip is busy — keep the last GPU ranking
+local GPU_TOP_CHIP_IDLE_PERCENT_MAX = 40
+local GPU_TOP_LEADING_PROCESS_PERCENT_MIN = 5
+
+local function pad_process_name(process_name)
+    if not process_name or process_name == '' then
+        return ''
+    end
+    if #process_name > TOP_PROCESS_NAME_WIDTH then
+        return process_name:sub(1, TOP_PROCESS_NAME_WIDTH)
+    end
+    return process_name .. string.rep(' ', TOP_PROCESS_NAME_WIDTH - #process_name)
+end
+
+local function format_vram_usage(vram_usage_mib)
+    vram_usage_mib = tonumber(vram_usage_mib) or 0
+    if vram_usage_mib >= 1024 then
+        return string.format('%.2fGiB', vram_usage_mib / 1024)
+    end
+    return string.format('%dMiB', math.floor(vram_usage_mib + 0.5))
+end
+
+local function insert_top_process(top_processes, process, sort_key, count)
+    local sort_value = process[sort_key]
+    local process_count = #top_processes
+    if process_count == count and sort_value <= top_processes[process_count][sort_key] then
+        return
+    end
+
+    local insert_at = process_count + 1
+    for index = 1, process_count do
+        if sort_value > top_processes[index][sort_key] then
+            insert_at = index
+            break
+        end
+    end
+    table.insert(top_processes, insert_at, process)
+    if #top_processes > count then
+        top_processes[#top_processes] = nil
+    end
+end
+
 local function amdgpu_refresh()
     amdgpu.core_ghz = '0.00'
     amdgpu.gpu_percent = '0'
@@ -215,105 +268,99 @@ local function amdgpu_refresh()
     amdgpu.gpu_bar = 0
     amdgpu.vram_bar = 0
 
-    local line = fopen(AMDGPU_TOP_PATH)
-    if not line then
+    local amdgpu_top_output = fopen(AMDGPU_TOP_PATH)
+    if not amdgpu_top_output then
         return
     end
 
-    local gpu, vram_used, vram_total, sclk, mclk =
-        line:match('^([%d%.]+)%s+([%d%.]+)%s+([%d%.]+)%s+([%d%.]+)%s+([%d%.]+)')
-    gpu, vram_used, vram_total, sclk, mclk =
-        tonumber(gpu), tonumber(vram_used), tonumber(vram_total), tonumber(sclk), tonumber(mclk)
-    -- gpu == 0 is valid (idle); only abort when the line did not parse
-    if gpu == nil or vram_used == nil or vram_total == nil or sclk == nil or mclk == nil then
-        return
-    end
+    local is_stats_line = true
+    local chip_gpu_percent = 0
+    local top_gpu_processes = {}
+    local top_vram_processes = {}
+    for line in amdgpu_top_output:gmatch('[^\r\n]+') do
+        if is_stats_line then
+            is_stats_line = false
+            local gpu_percent, vram_usage_mib, vram_total_mib, core_clock_mhz, vram_clock_mhz =
+                line:match('^([%d%.]+)%s+([%d%.]+)%s+([%d%.]+)%s+([%d%.]+)%s+([%d%.]+)')
+            gpu_percent, vram_usage_mib, vram_total_mib, core_clock_mhz, vram_clock_mhz =
+                tonumber(gpu_percent),
+                tonumber(vram_usage_mib),
+                tonumber(vram_total_mib),
+                tonumber(core_clock_mhz),
+                tonumber(vram_clock_mhz)
+            if gpu_percent == nil
+                or vram_usage_mib == nil
+                or vram_total_mib == nil
+                or core_clock_mhz == nil
+                or vram_clock_mhz == nil then
+                return
+            end
 
-    amdgpu.gpu_percent = string.format('%.0f', gpu)
-    amdgpu.gpu_bar = math.min(100, math.max(0, math.floor(gpu + 0.5)))
-    amdgpu.vram_usage_gib = string.format('%.2f', vram_used / 1024)
-    if vram_total > 0 then
-        local vram_percent = (vram_used / vram_total) * 100
-        amdgpu.vram_percent = string.format('%.0f', vram_percent)
-        amdgpu.vram_bar = math.min(100, math.max(0, math.floor(vram_percent + 0.5)))
-    end
-    amdgpu.core_ghz = string.format('%.2f', sclk / 1000)
-    amdgpu.vram_ghz = string.format('%.2f', mclk / 1000)
-end
-
-local gpu_top = {
-    names = {},
-    percents = {},
-}
-
-local vram_top = {
-    names = {},
-    usages = {},
-}
-
-local TOP_NAME_WIDTH = 15
-
-local function pad_top_name(name)
-    if not name or name == '' then
-        return ''
-    end
-    if #name > TOP_NAME_WIDTH then
-        return name:sub(1, TOP_NAME_WIDTH)
-    end
-    return name .. string.rep(' ', TOP_NAME_WIDTH - #name)
-end
-
-local function format_vram_mib(mib)
-    mib = tonumber(mib) or 0
-    if mib >= 1024 then
-        return string.format('%.2fGiB', mib / 1024)
-    end
-    return string.format('%dMiB', math.floor(mib + 0.5))
-end
-
-local function gpu_top_refresh()
-    gpu_top.names = {}
-    gpu_top.percents = {}
-    local content = fopen(AMDGPU_GPU_TOP_PATH) or ''
-    for line in content:gmatch('[^\r\n]+') do
-        local name, value = line:match('^([^\t]+)\t(.*)$')
-        local percent = tonumber(value)
-        if name and percent ~= nil then
-            gpu_top.names[#gpu_top.names + 1] = pad_top_name(name)
-            -- Match ${top cpu}: fixed-width, 2 decimals
-            gpu_top.percents[#gpu_top.percents + 1] = string.format('%6.2f%%', percent)
+            chip_gpu_percent = gpu_percent
+            amdgpu.gpu_percent = string.format('%.0f', gpu_percent)
+            amdgpu.gpu_bar = math.min(100, math.max(0, math.floor(gpu_percent + 0.5)))
+            amdgpu.vram_usage_gib = string.format('%.2f', vram_usage_mib / 1024)
+            if vram_total_mib > 0 then
+                local vram_percent = (vram_usage_mib / vram_total_mib) * 100
+                amdgpu.vram_percent = string.format('%.0f', vram_percent)
+                amdgpu.vram_bar = math.min(100, math.max(0, math.floor(vram_percent + 0.5)))
+            end
+            amdgpu.core_ghz = string.format('%.2f', core_clock_mhz / 1000)
+            amdgpu.vram_ghz = string.format('%.2f', vram_clock_mhz / 1000)
+        else
+            local process_name, process_gpu_percent, process_vram_usage_mib =
+                line:match('^([^\t]+)\t([%d%.]+)\t([%d%.]+)$')
+            process_gpu_percent = tonumber(process_gpu_percent)
+            process_vram_usage_mib = tonumber(process_vram_usage_mib)
+            if process_name and process_gpu_percent ~= nil and process_vram_usage_mib ~= nil then
+                local process = {
+                    process_name = process_name,
+                    gpu_percent = process_gpu_percent,
+                    vram_usage_mib = process_vram_usage_mib,
+                }
+                insert_top_process(top_gpu_processes, process, 'gpu_percent', TOP_PROCESS_COUNT)
+                insert_top_process(top_vram_processes, process, 'vram_usage_mib', TOP_PROCESS_COUNT)
+            end
         end
     end
-end
 
-local function vram_top_refresh()
-    vram_top.names = {}
-    vram_top.usages = {}
-    local content = fopen(AMDGPU_VRAM_TOP_PATH) or ''
-    for line in content:gmatch('[^\r\n]+') do
-        local name, value = line:match('^([^\t]+)\t(.*)$')
-        local mib = tonumber(value)
-        if name and mib ~= nil then
-            vram_top.names[#vram_top.names + 1] = pad_top_name(name)
-            vram_top.usages[#vram_top.usages + 1] = format_vram_mib(mib)
+    vram_top.process_names = {}
+    vram_top.vram_usages = {}
+    for index = 1, #top_vram_processes do
+        vram_top.process_names[index] = pad_process_name(top_vram_processes[index].process_name)
+        vram_top.vram_usages[index] = format_vram_usage(top_vram_processes[index].vram_usage_mib)
+    end
+
+    local leading_gpu_percent = (top_gpu_processes[1] and top_gpu_processes[1].gpu_percent) or 0
+    if #top_gpu_processes > 0
+        and (
+            chip_gpu_percent < GPU_TOP_CHIP_IDLE_PERCENT_MAX
+            or leading_gpu_percent >= GPU_TOP_LEADING_PROCESS_PERCENT_MIN
+        ) then
+        gpu_top.process_names = {}
+        gpu_top.gpu_percents = {}
+        for index = 1, #top_gpu_processes do
+            gpu_top.process_names[index] = pad_process_name(top_gpu_processes[index].process_name)
+            gpu_top.gpu_percents[index] =
+                string.format('%6.2f%%', top_gpu_processes[index].gpu_percent)
         end
     end
 end
 
 function conky_gpu_top_name(index)
-    return indexed(gpu_top.names, index)
+    return indexed(gpu_top.process_names, index)
 end
 
 function conky_gpu_top_percent(index)
-    return indexed(gpu_top.percents, index)
+    return indexed(gpu_top.gpu_percents, index)
 end
 
 function conky_vram_top_name(index)
-    return indexed(vram_top.names, index)
+    return indexed(vram_top.process_names, index)
 end
 
 function conky_vram_top_usage(index)
-    return indexed(vram_top.usages, index)
+    return indexed(vram_top.vram_usages, index)
 end
 
 local network = {
@@ -419,8 +466,6 @@ end
 function conky_helper_refresh()
     sensors_refresh()
     amdgpu_refresh()
-    gpu_top_refresh()
-    vram_top_refresh()
     local current_time = os.time()
     if last_periodic_refresh > 0 and (current_time - last_periodic_refresh) < REFRESH_IN_SECONDS then
         return

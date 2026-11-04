@@ -50,63 +50,34 @@ while sleep 3600; do
     fetch_version
 done &
 
-# Update amdgpu_top stats/processes about once per second (-s 1000 paces the loop).
-# One jq pass: first line = stats, then top GPU (G) and VRAM (V) process lines.
+# Start background process to update amdgpu_top stats every second
 while true; do
     if ! amdgpu_top --json -n 1 -s 1000 --no-pc 2>/dev/null | jq -r '
-      .devices[0] as $d
+      .devices[0] as $device
       | (
           [
-            ($d.gpu_activity.GFX.value // 0),
-            ($d.VRAM["Total VRAM Usage"].value // 0),
-            ($d.VRAM["Total VRAM"].value // 0),
-            ($d.Sensors.GFX_SCLK.value // 0),
-            ($d.Sensors.GFX_MCLK.value // 0)
+            ($device.gpu_activity.GFX.value // 0),
+            ($device.VRAM["Total VRAM Usage"].value // 0),
+            ($device.VRAM["Total VRAM"].value // 0),
+            ($device.Sensors.GFX_SCLK.value // 0),
+            ($device.Sensors.GFX_MCLK.value // 0)
           ] | @tsv
         ),
         (
+          ($device.fdinfo // {}) as $processes
+          | $processes
+          | to_entries[] |
           [
-            $d.fdinfo // {} | to_entries[] |
-            {
-              name: ((.value.name // "?")[:15]),
-              gfx: (.value.usage.usage.GFX.value // 0),
-              vram: (.value.usage.usage.VRAM.value // 0)
-            }
-          ] as $procs
-          | (
-              $procs | sort_by(-.gfx) | .[:3][] | ["G", .name, .gfx] | @tsv
-            ),
-            (
-              $procs | sort_by(-.vram) | .[:3][] | ["V", .name, .vram] | @tsv
-            )
+            (.value.name // "?"),
+            (.value.usage.usage.GFX.value // 0),
+            (.value.usage.usage.VRAM.value // 0)
+          ] | @tsv
         )
-    ' | {
-        IFS= read -r stats || exit 1
-        printf '%s\n' "$stats" > /tmp/amdgpu_top.1.tmp
-        : > /tmp/amdgpu_gpu_top.1.tmp
-        : > /tmp/amdgpu_vram_top.1.tmp
-        while IFS=$'\t' read -r kind name value; do
-            [ -n "$kind" ] || continue
-            case "$kind" in
-                G) printf '%s\t%s\n' "$name" "$value" >> /tmp/amdgpu_gpu_top.1.tmp ;;
-                V) printf '%s\t%s\n' "$name" "$value" >> /tmp/amdgpu_vram_top.1.tmp ;;
-            esac
-        done
-    }; then
+    ' > /tmp/amdgpu_top.1.tmp; then
         sleep 1
         continue
     fi
     mv -f /tmp/amdgpu_top.1.tmp /tmp/amdgpu_top.tmp
-    mv -f /tmp/amdgpu_vram_top.1.tmp /tmp/amdgpu_vram_top.tmp
-
-    # fdinfo can briefly read 0% while the chip is busy — keep the last ranking
-    chip=$(awk '{print int($1); exit}' /tmp/amdgpu_top.tmp)
-    lead=$(awk -F'\t' 'NR==1 {print int($2); exit}' /tmp/amdgpu_gpu_top.1.tmp)
-    if [ -s /tmp/amdgpu_gpu_top.1.tmp ] && [ "$chip" -lt 40 -o "${lead:-0}" -ge 5 ]; then
-        mv -f /tmp/amdgpu_gpu_top.1.tmp /tmp/amdgpu_gpu_top.tmp
-    else
-        rm -f /tmp/amdgpu_gpu_top.1.tmp
-    fi
 done &
 
 # Wait for system to settle
