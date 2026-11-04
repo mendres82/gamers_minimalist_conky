@@ -82,9 +82,11 @@ local function version_refresh()
     if os_release then
         for line in os_release:gmatch('[^\r\n]+') do
             local key, value = line:match('^%s*([%w_]+)%s*=%s*(.*)$')
+
             if key == 'PRETTY_NAME' and value then
                 version.os_pretty_name = unquote(value)
             end
+
             if key == 'VERSION_ID' and value then
                 local version_id_text = unquote(value)
                 local snapshot_version = version_id_text:match('^(%d+)$')
@@ -93,6 +95,7 @@ local function version_refresh()
                     version.snapshot_version = snapshot_version
                 end
             end
+
             if version.os_pretty_name ~= '' and version.snapshot_version ~= '' then
                 break
             end
@@ -102,7 +105,8 @@ local function version_refresh()
     local snapshot_version = tonumber(version.snapshot_version)
     local latest_snapshot_version = tonumber(version.latest_snapshot_version)
     if snapshot_version and latest_snapshot_version then
-        version.is_latest_snapshot_version = (snapshot_version >= latest_snapshot_version) and '1' or '0'
+        version.is_latest_snapshot_version =
+            (snapshot_version >= latest_snapshot_version) and '1' or '0'
     end
 end
 
@@ -144,10 +148,15 @@ local function sensors_refresh()
 
     local fan1_count = 0
     local remaining = 8
+
     for line in sensors_output:gmatch('[^\r\n]+') do
         local label, value, unit = line:match('^([^:%s]+):?%s+(%S+)%s*(%S*)')
         if label and value then
-            local value_with_unit = (unit ~= '' and (value .. ' ' .. unit)) or value
+            local value_with_unit = value
+            if unit ~= '' then
+                value_with_unit = value .. ' ' .. unit
+            end
+
             if label == 'Tctl' then
                 sensors.tctl = value
                 sensors.cpu_temperature = tonumber(value:match('[+-]?%d+%.?%d*'))
@@ -242,6 +251,7 @@ end
 local function insert_top_process(top_processes, process, sort_key, count)
     local sort_value = process[sort_key]
     local process_count = #top_processes
+
     if process_count == count and sort_value <= top_processes[process_count][sort_key] then
         return
     end
@@ -253,6 +263,7 @@ local function insert_top_process(top_processes, process, sort_key, count)
             break
         end
     end
+
     table.insert(top_processes, insert_at, process)
     if #top_processes > count then
         top_processes[#top_processes] = nil
@@ -277,17 +288,20 @@ local function amdgpu_refresh()
     local chip_gpu_percent = 0
     local top_gpu_processes = {}
     local top_vram_processes = {}
+
     for line in amdgpu_top_output:gmatch('[^\r\n]+') do
         if is_stats_line then
             is_stats_line = false
+
             local gpu_percent, vram_usage_mib, vram_total_mib, core_clock_mhz, vram_clock_mhz =
                 line:match('^([%d%.]+)%s+([%d%.]+)%s+([%d%.]+)%s+([%d%.]+)%s+([%d%.]+)')
-            gpu_percent, vram_usage_mib, vram_total_mib, core_clock_mhz, vram_clock_mhz =
-                tonumber(gpu_percent),
-                tonumber(vram_usage_mib),
-                tonumber(vram_total_mib),
-                tonumber(core_clock_mhz),
-                tonumber(vram_clock_mhz)
+
+            gpu_percent = tonumber(gpu_percent)
+            vram_usage_mib = tonumber(vram_usage_mib)
+            vram_total_mib = tonumber(vram_total_mib)
+            core_clock_mhz = tonumber(core_clock_mhz)
+            vram_clock_mhz = tonumber(vram_clock_mhz)
+
             if gpu_percent == nil
                 or vram_usage_mib == nil
                 or vram_total_mib == nil
@@ -300,19 +314,24 @@ local function amdgpu_refresh()
             amdgpu.gpu_percent = string.format('%.0f', gpu_percent)
             amdgpu.gpu_bar = math.min(100, math.max(0, math.floor(gpu_percent + 0.5)))
             amdgpu.vram_usage_gib = string.format('%.2f', vram_usage_mib / 1024)
+            amdgpu.core_ghz = string.format('%.2f', core_clock_mhz / 1000)
+            amdgpu.vram_ghz = string.format('%.2f', vram_clock_mhz / 1000)
+
             if vram_total_mib > 0 then
                 local vram_percent = (vram_usage_mib / vram_total_mib) * 100
                 amdgpu.vram_percent = string.format('%.0f', vram_percent)
                 amdgpu.vram_bar = math.min(100, math.max(0, math.floor(vram_percent + 0.5)))
             end
-            amdgpu.core_ghz = string.format('%.2f', core_clock_mhz / 1000)
-            amdgpu.vram_ghz = string.format('%.2f', vram_clock_mhz / 1000)
         else
             local process_name, process_gpu_percent, process_vram_usage_mib =
                 line:match('^([^\t]+)\t([%d%.]+)\t([%d%.]+)$')
+
             process_gpu_percent = tonumber(process_gpu_percent)
             process_vram_usage_mib = tonumber(process_vram_usage_mib)
-            if process_name and process_gpu_percent ~= nil and process_vram_usage_mib ~= nil then
+
+            if process_name
+                and process_gpu_percent ~= nil
+                and process_vram_usage_mib ~= nil then
                 local process = {
                     process_name = process_name,
                     gpu_percent = process_gpu_percent,
@@ -327,11 +346,16 @@ local function amdgpu_refresh()
     vram_top.process_names = {}
     vram_top.vram_usages = {}
     for index = 1, #top_vram_processes do
-        vram_top.process_names[index] = pad_process_name(top_vram_processes[index].process_name)
-        vram_top.vram_usages[index] = format_vram_usage(top_vram_processes[index].vram_usage_mib)
+        local process = top_vram_processes[index]
+        vram_top.process_names[index] = pad_process_name(process.process_name)
+        vram_top.vram_usages[index] = format_vram_usage(process.vram_usage_mib)
     end
 
-    local leading_gpu_percent = (top_gpu_processes[1] and top_gpu_processes[1].gpu_percent) or 0
+    local leading_gpu_percent = 0
+    if top_gpu_processes[1] then
+        leading_gpu_percent = top_gpu_processes[1].gpu_percent
+    end
+
     if #top_gpu_processes > 0
         and (
             chip_gpu_percent < GPU_TOP_CHIP_IDLE_PERCENT_MAX
@@ -340,9 +364,9 @@ local function amdgpu_refresh()
         gpu_top.process_names = {}
         gpu_top.gpu_percents = {}
         for index = 1, #top_gpu_processes do
-            gpu_top.process_names[index] = pad_process_name(top_gpu_processes[index].process_name)
-            gpu_top.gpu_percents[index] =
-                string.format('%6.2f%%', top_gpu_processes[index].gpu_percent)
+            local process = top_gpu_processes[index]
+            gpu_top.process_names[index] = pad_process_name(process.process_name)
+            gpu_top.gpu_percents[index] = string.format('%6.2f%%', process.gpu_percent)
         end
     end
 end
@@ -381,8 +405,8 @@ local function ipv6_is_ula(ip)
     if not hextet then
         return false
     end
-    local n = tonumber(hextet, 16)
-    return n ~= nil and n >= 0xfc00 and n <= 0xfdff -- fc00::/7
+    local value = tonumber(hextet, 16)
+    return value ~= nil and value >= 0xfc00 and value <= 0xfdff -- fc00::/7
 end
 
 local function network_refresh()
@@ -412,18 +436,18 @@ local function network_refresh()
 
     for line in ipv6s:gmatch('[^\r\n]+') do
         local has_mngtmpaddr = line:find('mngtmpaddr', 1, true) ~= nil
-        if has_mngtmpaddr and line:find('scope%s+global') ~= nil then
+        local has_global_scope = line:find('scope%s+global') ~= nil
+
+        if has_mngtmpaddr and has_global_scope then
             local ipv6 = line:match('inet6%s+([^%s]+)/')
             if ipv6 then
                 if ipv6_is_ula(ipv6) then
                     if network.ula6 == '' then
                         network.ula6 = ipv6
                     end
-                else
-                    if network.global_ipv6 == ''
-                        and line:find('deprecated', 1, true) == nil then
-                        network.global_ipv6 = ipv6
-                    end
+                elseif network.global_ipv6 == ''
+                    and line:find('deprecated', 1, true) == nil then
+                    network.global_ipv6 = ipv6
                 end
             end
         end
@@ -441,18 +465,20 @@ local function network_refresh()
     network.gateway2 = gateways[2] or ''
 
     local resolv = fopen(RESOLV_PATH) or ''
-    local nameserver = {}
+    local nameservers = {}
     for line in resolv:gmatch('[^\r\n]+') do
         local trimmed_line = trim(line)
-        if trimmed_line ~= '' and not trimmed_line:match('^#') and not trimmed_line:match('^;') then
-            local nameserver_entry = trimmed_line:match('^nameserver%s+(%S+)')
-            if nameserver_entry then
-                nameserver[#nameserver + 1] = nameserver_entry
+        if trimmed_line ~= ''
+            and not trimmed_line:match('^#')
+            and not trimmed_line:match('^;') then
+            local nameserver = trimmed_line:match('^nameserver%s+(%S+)')
+            if nameserver then
+                nameservers[#nameservers + 1] = nameserver
             end
         end
     end
-    network.dns = nameserver
-    network.dns_count = tostring(#nameserver)
+    network.dns = nameservers
+    network.dns_count = tostring(#nameservers)
 end
 
 function conky_network_ipv4(index)
@@ -466,10 +492,13 @@ end
 function conky_helper_refresh()
     sensors_refresh()
     amdgpu_refresh()
+
     local current_time = os.time()
-    if last_periodic_refresh > 0 and (current_time - last_periodic_refresh) < REFRESH_IN_SECONDS then
+    if last_periodic_refresh > 0
+        and (current_time - last_periodic_refresh) < REFRESH_IN_SECONDS then
         return
     end
+
     last_periodic_refresh = current_time
     version_refresh()
     network_refresh()
