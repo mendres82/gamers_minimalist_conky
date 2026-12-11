@@ -10,14 +10,8 @@ export LC_ALL=C
 fetch_version() {
     local version
     
-    # Try openSUSE Factory mailing list feed first (more reliable)
-    version=$(curl -fs --max-time 5 "https://lists.opensuse.org/archives/list/factory@lists.opensuse.org/feed/" | grep -oP '(?<=<title>).*?(?=</title>)' | grep -E 'Tumbleweed snapshot.*release' | head -1 | grep -Poh '\d+')
-    
-    # Fallback to openQA dashboard if needed
-    if [[ -z "$version" ]]; then
-        version=$(curl -fs --max-time 5 "https://factory-dashboard.opensuse.org/" | grep 'https://download.opensuse.org/tumbleweed/iso/' | head -1 | grep -Poh '\d+')
-        curl -fs --max-time 5 "https://download.opensuse.org/tumbleweed/iso/Changes.$version.txt" > /dev/null 2>&1 || version=""
-    fi
+    # Fetch latest snapshot from Tumbleweed repo metadata
+    version=$(curl -fs --max-time 5 "https://download.opensuse.org/tumbleweed/repo/oss/repodata/repomd.xml" | grep -oP 'openSUSE Tumbleweed \K\d+')
     
     # Write snapshot version to file
     echo "$version" > /tmp/version_id.tmp
