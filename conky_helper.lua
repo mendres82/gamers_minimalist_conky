@@ -61,7 +61,10 @@ local function indexed(list, index)
     if index < 1 then
         index = 1
     end
-    local value = (type(list) == 'table') and list[index] or nil
+    local value
+    if type(list) == 'table' then
+        value = list[index]
+    end
     return value or ''
 end
 
@@ -105,8 +108,11 @@ local function version_refresh()
     local snapshot_version = tonumber(version.snapshot_version)
     local latest_snapshot_version = tonumber(version.latest_snapshot_version)
     if snapshot_version and latest_snapshot_version then
-        version.is_latest_snapshot_version =
-            (snapshot_version >= latest_snapshot_version) and '1' or '0'
+        if snapshot_version >= latest_snapshot_version then
+            version.is_latest_snapshot_version = '1'
+        else
+            version.is_latest_snapshot_version = '0'
+        end
     end
 end
 
